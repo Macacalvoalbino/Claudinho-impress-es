@@ -60,13 +60,13 @@ namespace ImpressoraSpx
             {
                 DataWriter dw = new DataWriter(entrada.GetOutputStreamAt(0));
                 dw.WriteBytes(pdf);
-                dw.StoreAsync().AsTask().Wait();
-                dw.FlushAsync().AsTask().Wait();
+                Esperar<uint>(dw.StoreAsync());
+                Esperar<bool>(dw.FlushAsync());
                 dw.DetachStream();
                 dw.Dispose();
                 entrada.Seek(0);
 
-                PdfDocument doc = PdfDocument.LoadFromStreamAsync(entrada).AsTask().Result;
+                PdfDocument doc = Esperar<PdfDocument>(PdfDocument.LoadFromStreamAsync(entrada));
                 int total = (int)doc.PageCount;
                 if (total < 1) throw new Exception("o PDF não tem páginas");
                 if (inicio < 1 || inicio > total) inicio = 1;
@@ -76,7 +76,10 @@ namespace ImpressoraSpx
                 {
                     using (PdfPage pg = doc.GetPage((uint)(n - 1)))
                     {
-                        double pw = pg.Size.Width, ph = pg.Size.Height;   // em DIPs (1/96 pol)
+                        // Tamanho da página em DIPs (1/96 pol). Não usa pg.Size: Windows.Foundation.Size é redirecionado
+                        // para o System.Runtime.WindowsRuntime.dll e cairia no mesmo erro CS0012 do AsTask.
+                        double pw, ph;
+                        TamanhoNatural(pg, out pw, out ph);
                         double L = mmLargura > 0 ? mmLargura : pw / 96.0 * 25.4;
                         double A = mmAltura > 0 ? mmAltura : ph / 96.0 * 25.4;
                         int lw = Impressora.Px(L, dpi), lh = Impressora.Px(A, dpi);
@@ -94,7 +97,7 @@ namespace ImpressoraSpx
                         byte[] png;
                         using (InMemoryRandomAccessStream saida = new InMemoryRandomAccessStream())
                         {
-                            pg.RenderToStreamAsync(saida, op).AsTask().Wait();
+                            EsperarAcao(pg.RenderToStreamAsync(saida, op));
                             png = LerTudo(saida);
                         }
 
@@ -118,12 +121,56 @@ namespace ImpressoraSpx
         }
 
 #if !TESTE_LINUX
+        // Espera uma operação do Windows terminar sem usar .AsTask()/await: essas extensões ficam no
+        // System.Runtime.WindowsRuntime.dll, que o compilador do .NET Framework não liga aos .winmd separados (erro CS0012).
+        static void Aguardar(Windows.Foundation.IAsyncInfo op)
+        {
+            DateTime limite = DateTime.Now.AddSeconds(60);
+            while (op.Status == Windows.Foundation.AsyncStatus.Started)
+            {
+                if (DateTime.Now > limite) { op.Cancel(); throw new TimeoutException("o leitor de PDF do Windows demorou demais"); }
+                System.Threading.Thread.Sleep(2);
+            }
+            if (op.Status == Windows.Foundation.AsyncStatus.Error)
+            {
+                Exception e = op.ErrorCode;
+                throw new Exception("o leitor de PDF do Windows falhou: " + (e != null ? e.Message : "erro desconhecido"), e);
+            }
+            if (op.Status == Windows.Foundation.AsyncStatus.Canceled) throw new OperationCanceledException("o leitor de PDF do Windows cancelou a operação");
+        }
+
+        static void TamanhoNatural(PdfPage pg, out double largura, out double altura)
+        {
+            using (InMemoryRandomAccessStream s = new InMemoryRandomAccessStream())
+            {
+                EsperarAcao(pg.RenderToStreamAsync(s));   // sem opções = tamanho natural da página, a 96 dpi
+                using (MemoryStream ms = new MemoryStream(LerTudo(s)))
+                using (Image img = Image.FromStream(ms))
+                {
+                    largura = img.Width;
+                    altura = img.Height;
+                }
+            }
+        }
+
+        static T Esperar<T>(Windows.Foundation.IAsyncOperation<T> op)
+        {
+            Aguardar(op);
+            return op.GetResults();
+        }
+
+        static void EsperarAcao(Windows.Foundation.IAsyncAction op)
+        {
+            Aguardar(op);
+            op.GetResults();
+        }
+
         static byte[] LerTudo(IRandomAccessStream s)
         {
             uint tam = (uint)s.Size;
             byte[] b = new byte[tam];
             DataReader dr = new DataReader(s.GetInputStreamAt(0));
-            dr.LoadAsync(tam).AsTask().Wait();
+            Esperar<uint>(dr.LoadAsync(tam));
             dr.ReadBytes(b);
             dr.Dispose();
             return b;
