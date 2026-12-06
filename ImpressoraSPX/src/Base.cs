@@ -137,6 +137,9 @@ namespace ImpressoraSpx
         public int Limiar { get; set; }             // 1 a 254: abaixo disso o ponto vira preto (código de barras nítido); 0 = tons de cinza
         public double DeslocarXmm { get; set; }     // ajuste fino da posição na etiqueta
         public double DeslocarYmm { get; set; }
+        public string Linguagem { get; set; }       // PPLB (padrão), PPLZ ou IMAGEM (desenho pelo driver: só com driver da Elgin instalado)
+        public double EspacoMm { get; set; }        // espaço entre uma etiqueta e outra no rolo (PPLB); -1 = usa o que a impressora tem guardado
+        public bool LerEstadoUsb { get; set; }      // false = não confia no aviso "sem papel" que vem pelo cabo USB
 
         public Config()
         {
@@ -144,6 +147,9 @@ namespace ImpressoraSpx
             Dpi = 0;
             Rotacao = 0;
             Limiar = 160;
+            Linguagem = "PPLB";
+            EspacoMm = 3;
+            LerEstadoUsb = true;
         }
 
         static readonly object trava = new object();
@@ -162,7 +168,13 @@ namespace ImpressoraSpx
                     if (File.Exists(Arquivo))
                     {
                         Config c = Json.Ler<Config>(File.ReadAllText(Arquivo, Encoding.UTF8));
-                        if (c != null) { atual = c; return; }
+                        if (c != null)
+                        {
+                            atual = c;
+                            atual.Linguagem = Comandos.Normalizar(atual.Linguagem);
+                            Salvar();   // grava os ajustes novos que o arquivo antigo não tinha
+                            return;
+                        }
                     }
                 }
                 catch (Exception ex) { Log.Info("config.json com erro, usando o padrão: " + ex.Message); }
@@ -185,7 +197,10 @@ namespace ImpressoraSpx
                     sb.Append("  \"Rotacao\": ").Append(c.Rotacao.ToString(CultureInfo.InvariantCulture)).Append(",\r\n");
                     sb.Append("  \"Limiar\": ").Append(c.Limiar.ToString(CultureInfo.InvariantCulture)).Append(",\r\n");
                     sb.Append("  \"DeslocarXmm\": ").Append(c.DeslocarXmm.ToString(CultureInfo.InvariantCulture)).Append(",\r\n");
-                    sb.Append("  \"DeslocarYmm\": ").Append(c.DeslocarYmm.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+                    sb.Append("  \"DeslocarYmm\": ").Append(c.DeslocarYmm.ToString(CultureInfo.InvariantCulture)).Append(",\r\n");
+                    sb.Append("  \"Linguagem\": ").Append(Json.Escrever(Comandos.Normalizar(c.Linguagem))).Append(",\r\n");
+                    sb.Append("  \"EspacoMm\": ").Append(c.EspacoMm.ToString(CultureInfo.InvariantCulture)).Append(",\r\n");
+                    sb.Append("  \"LerEstadoUsb\": ").Append(c.LerEstadoUsb ? "true" : "false").Append("\r\n");
                     sb.Append("}\r\n");
                     File.WriteAllText(Arquivo, sb.ToString(), new UTF8Encoding(false));
                 }
@@ -196,6 +211,11 @@ namespace ImpressoraSpx
         public static void TrocarImpressora(string nome)
         {
             lock (trava) { atual.Impressora = nome ?? ""; Salvar(); }
+        }
+
+        public static void TrocarLinguagem(string linguagem)
+        {
+            lock (trava) { atual.Linguagem = Comandos.Normalizar(linguagem); Salvar(); }
         }
     }
 

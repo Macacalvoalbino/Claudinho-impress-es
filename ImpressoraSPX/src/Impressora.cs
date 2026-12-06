@@ -1,5 +1,6 @@
 ﻿// Conversa com a impressora pelo spooler do Windows (winspool): acha as impressoras USB, lê o estado
-// (sem papel, tampa aberta...) e imprime a imagem da etiqueta pelo driver da Elgin.
+// (sem papel, tampa aberta...) e imprime a imagem da etiqueta pelo driver (modo IMAGEM, só com driver da Elgin).
+// Sem driver, o envio é feito por Direto.cs e Comandos.cs.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -27,7 +28,7 @@ namespace ImpressoraSpx
         public uint Status;
     }
 
-    public static class Impressora
+    public static partial class Impressora
     {
         // ---- winspool ----
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -319,7 +320,7 @@ namespace ImpressoraSpx
                 using (Font f2 = new Font("Arial", 9, FontStyle.Regular, GraphicsUnit.Point))
                 {
                     g.DrawString("IMPRESSORA SPX", f1, Brushes.Black, m * 2, m * 2);
-                    g.DrawString("Etiqueta de teste 70 x 40 mm", f2, Brushes.Black, m * 2, h * 0.38f);
+                    g.DrawString("Etiqueta de teste 70 x 40 mm · " + Comandos.Normalizar(Config.Atual.Linguagem), f2, Brushes.Black, m * 2, h * 0.38f);
                     g.DrawString(DateTime.Now.ToString("dd/MM/yyyy HH:mm:ss"), f2, Brushes.Black, m * 2, h * 0.52f);
                 }
                 // listras para conferir nitidez (parecido com código de barras)

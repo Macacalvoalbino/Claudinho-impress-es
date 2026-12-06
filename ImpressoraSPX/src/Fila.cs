@@ -55,21 +55,50 @@ namespace ImpressoraSpx
             }
         }
 
-        // Escolhe a impressora (a guardada no config, ou a única USB) e lê o estado dela
+        static int estadoUsbAnterior = int.MinValue;
+        static string idVisto = null;
+
+        // Escolhe a impressora (a guardada no config, ou a primeira) e lê o estado dela.
+        // Primeiro vêm as impressoras ligadas direto no USB (não precisam de driver), depois as impressoras
+        // do Windows numa porta USB (que recebem os comandos em modo RAW, com qualquer driver).
         public static void Atualizar()
         {
+            List<DispositivoUsb> diretos = new List<DispositivoUsb>();
+            try { diretos = UsbDireto.Listar(); }
+            catch (Exception ex) { Log.Info("Não consegui procurar impressoras no USB: " + ex.Message); }
             List<InfoImpressora> usb = Impressora.ListarUsb();
             List<string> nomes = new List<string>();
+            foreach (DispositivoUsb d in diretos) nomes.Add(d.Nome);
             foreach (InfoImpressora i in usb) nomes.Add(i.Nome);
 
             string escolhida = Config.Atual.Impressora;
-            InfoImpressora info = null;
-            foreach (InfoImpressora i in usb) if (string.Equals(i.Nome, escolhida, StringComparison.OrdinalIgnoreCase)) info = i;
-            if (info == null && usb.Count > 0) info = usb[0];
-            if (info != null) info = Impressora.Ler(info.Nome) ?? info;
+            string nome = null;
+            foreach (string n in nomes) if (string.Equals(n, escolhida, StringComparison.OrdinalIgnoreCase)) nome = n;
+            if (nome == null && nomes.Count > 0) nome = nomes[0];
 
-            Cor cor; string texto; bool bloq, desc;
-            Impressora.Classificar(info, out cor, out texto, out bloq, out desc);
+            Cor cor; string texto; bool bloq, desc; string modelo;
+            DispositivoUsb direto = nome != null ? UsbDireto.Achar(nome) : null;
+            if (direto != null)
+            {
+                modelo = nome.Substring(UsbDireto.Prefixo.Length) + " · ligada direto no USB, sem driver · " + Comandos.Normalizar(Config.Atual.Linguagem);
+                if (direto.Id1284 != idVisto)
+                {
+                    idVisto = direto.Id1284;
+                    Log.Info("Impressora no USB: " + nome + (string.IsNullOrEmpty(direto.Id1284) ? " (não disse o modelo)" : " · " + direto.Id1284));
+                }
+                ClassificarUsb(direto, out cor, out texto, out bloq, out desc);
+            }
+            else
+            {
+                InfoImpressora info = null;
+                foreach (InfoImpressora i in usb) if (i.Nome == nome) info = i;
+                if (info != null) info = Impressora.Ler(info.Nome) ?? info;
+                Impressora.Classificar(info, out cor, out texto, out bloq, out desc);
+                modelo = info == null ? "Nenhuma impressora USB encontrada" : (info.Driver.Length > 0 ? info.Nome + " · " + info.Driver : info.Nome);
+                if (info != null) modelo += " · " + Comandos.Normalizar(Config.Atual.Linguagem);
+            }
+            if (nome == null) nome = "";
+
             string preso = problemaTrabalho;
             if (preso != null && !bloq)
             {
@@ -80,8 +109,6 @@ namespace ImpressoraSpx
             {
                 bool imprimindo = Estado.Imprimindo;
                 if (imprimindo && !bloq) { cor = Cor.Azul; texto = "Imprimindo"; }
-                string modelo = info == null ? "Nenhuma impressora USB encontrada" : (info.Driver.Length > 0 ? info.Driver : info.Nome);
-                string nome = info == null ? "" : info.Nome;
                 bool mudou = Estado.Cor != cor || Estado.Texto != texto || Estado.Bloqueada != bloq || Estado.Desconectada != desc
                              || Estado.Modelo != modelo || Estado.Impressora != nome || string.Join("|", Estado.ImpressorasUsb) != string.Join("|", nomes);
                 if (mudou && Estado.Texto != texto) Log.Info("Impressora: " + texto + (nome.Length > 0 ? " (" + nome + ")" : ""));
@@ -89,6 +116,28 @@ namespace ImpressoraSpx
                 Estado.Modelo = modelo; Estado.Impressora = nome; Estado.ImpressorasUsb = nomes;
                 if (mudou) Estado.Versao++;
             }
+        }
+
+        // Estado de uma impressora ligada direto no USB, pelo byte de estado da porta
+        static void ClassificarUsb(DispositivoUsb d, out Cor cor, out string texto, out bool bloq, out bool desc)
+        {
+            bloq = false; desc = false;
+            int st = UsbDireto.LerEstado(d.Caminho);
+            if (st == -3)
+            {
+                // uma etiqueta está saindo: mantém o que já se sabia
+                lock (Estado.Trava) { cor = Estado.Cor; texto = Estado.Texto; bloq = Estado.Bloqueada; desc = Estado.Desconectada; }
+                return;
+            }
+            if (st != estadoUsbAnterior)
+            {
+                estadoUsbAnterior = st;
+                Log.Info("Estado da porta USB: " + (st >= 0 ? "0x" + st.ToString("X2") : st == -2 ? "não abriu" : "não informado"));
+            }
+            if (st == -2) { cor = Cor.Cinza; texto = "Sem informação"; return; }   // tenta imprimir mesmo assim: o erro real aparece no envio
+            if (st < 0 || !Config.Atual.LerEstadoUsb || st == 0xFF) { cor = Cor.Verde; texto = "Pronta"; return; }
+            if ((st & 0x20) != 0) { cor = Cor.Vermelho; texto = "Sem papel"; bloq = true; return; }
+            cor = Cor.Verde; texto = "Pronta";
         }
 
         static volatile string problemaTrabalho;
@@ -319,9 +368,40 @@ namespace ImpressoraSpx
             Monitor.ProblemaNoTrabalho(achado);
         }
 
+        // Desenha as páginas da etiqueta (já giradas e em preto e branco). L e A voltam em mm, já com a rotação.
+        static List<Bitmap> Desenhar(Trabalho t, int dpi, out double L, out double A)
+        {
+            List<Bitmap> paginas = new List<Bitmap>();
+            L = t.Largura; A = t.Altura;
+            if (t.Teste) paginas.Add(Impressora.EtiquetaTeste(dpi));
+            else
+            {
+                byte[] pdf = File.ReadAllBytes(Path.Combine(Pastas.Fila, t.Id + ".pdf"));
+                paginas = Pdf.Renderizar(pdf, t.Inicio, t.Fim, L, A, dpi);
+            }
+            for (int k = 0; k < paginas.Count; k++)
+                paginas[k] = Pdf.Acabamento(paginas[k], Config.Atual.Rotacao, Config.Atual.Limiar);
+            if (L <= 0 || A <= 0) { L = paginas[0].Width / (double)dpi * 25.4; A = paginas[0].Height / (double)dpi * 25.4; }
+            else if (Config.Atual.Rotacao % 180 != 0) { double tmp = L; L = A; A = tmp; }
+            if (!t.Teste) Miniatura(paginas[0]);
+            return paginas;
+        }
+
+        // Os comandos da impressora (PPLB ou PPLZ) para o trabalho inteiro
+        static byte[] Comandar(Trabalho t, List<Bitmap> paginas, double L, double A, int dpi, string ling)
+        {
+            Config c = Config.Atual;
+            int w = Impressora.Px(L, dpi), h = Impressora.Px(A, dpi);
+            int dx = (int)Math.Round(c.DeslocarXmm / 25.4 * dpi), dy = (int)Math.Round(c.DeslocarYmm / 25.4 * dpi);
+            int espaco = c.EspacoMm < 0 ? -1 : (int)Math.Round(c.EspacoMm / 25.4 * dpi);
+            return Comandos.Montar(ling, paginas, Math.Max(1, t.Copias), w, h, c.Limiar, dx, dy, espaco);
+        }
+
         // true = saiu (ou a etiqueta não tem conserto e foi separada)
         static bool ImprimirUm(Trabalho t, string imp)
         {
+            if (UsbDireto.EhDireto(imp)) return ImprimirDireto(t, imp);
+
             string documento = PrefixoDocumento + t.Id;
             bool jaNoSpooler = false;
             foreach (TrabalhoSpooler j in Impressora.Trabalhos(imp))
@@ -329,42 +409,35 @@ namespace ImpressoraSpx
 
             if (!jaNoSpooler)
             {
-                int dpi = Config.Atual.Dpi > 0 ? Config.Atual.Dpi : Impressora.DpiDoDriver(imp);
+                string ling = Comandos.Normalizar(Config.Atual.Linguagem);
+                int dpi = Config.Atual.Dpi > 0 ? Config.Atual.Dpi : (ling == Comandos.IMAGEM ? Impressora.DpiDoDriver(imp) : 203);
                 List<Bitmap> paginas = new List<Bitmap>();
-                double L = t.Largura, A = t.Altura;
+                double L, A;
                 try
                 {
-                    if (t.Teste)
+                    try { paginas = Desenhar(t, dpi, out L, out A); }
+                    catch (Exception ex)
                     {
-                        paginas.Add(Impressora.EtiquetaTeste(dpi));
+                        if (t.Teste) throw;
+                        Separar(t, ex.Message);
+                        return true;
                     }
-                    else
-                    {
-                        byte[] pdf;
-                        try
-                        {
-                            pdf = File.ReadAllBytes(Path.Combine(Pastas.Fila, t.Id + ".pdf"));
-                            paginas = Pdf.Renderizar(pdf, t.Inicio, t.Fim, L, A, dpi);
-                        }
-                        catch (Exception ex)
-                        {
-                            Separar(t, ex.Message);
-                            return true;
-                        }
-                    }
-                    for (int k = 0; k < paginas.Count; k++)
-                        paginas[k] = Pdf.Acabamento(paginas[k], Config.Atual.Rotacao, Config.Atual.Limiar);
-                    if (L <= 0 || A <= 0) { L = paginas[0].Width / (double)dpi * 25.4; A = paginas[0].Height / (double)dpi * 25.4; }
-                    if (Config.Atual.Rotacao % 180 != 0) { double tmp = L; L = A; A = tmp; }
-                    if (!t.Teste) Miniatura(paginas[0]);
-
-                    List<Bitmap> copias = new List<Bitmap>();
-                    for (int c = 0; c < Math.Max(1, t.Copias); c++) copias.AddRange(paginas);
 
                     lock (Estado.Trava) { Estado.Imprimindo = true; Estado.Versao++; }
                     Monitor.Acordar.Set();
-                    Impressora.Imprimir(imp, copias, L, A, documento);
-                    Log.Info("Enviada para " + imp + ": " + t.Id + " (" + Fila.Medida(t) + ", " + copias.Count + " página(s), " + dpi + " dpi)");
+                    if (ling == Comandos.IMAGEM)
+                    {
+                        List<Bitmap> copias = new List<Bitmap>();
+                        for (int c = 0; c < Math.Max(1, t.Copias); c++) copias.AddRange(paginas);
+                        Impressora.Imprimir(imp, copias, L, A, documento);
+                    }
+                    else
+                    {
+                        byte[] dados = Comandar(t, paginas, L, A, dpi, ling);
+                        GuardarEnvio(dados, ling);
+                        Impressora.ImprimirBruto(imp, dados, documento);
+                    }
+                    Log.Info("Enviada para " + imp + ": " + t.Id + " (" + Fila.Medida(t) + ", " + paginas.Count + " página(s) x " + Math.Max(1, t.Copias) + ", " + dpi + " dpi, " + ling + ")");
                     Estado.TirarAviso("impressao");
                 }
                 finally
@@ -398,6 +471,50 @@ namespace ImpressoraSpx
                 lock (Estado.Trava) { Estado.Imprimindo = false; Estado.Versao++; }
                 Monitor.Acordar.Set();
             }
+        }
+
+        // Sem driver: os comandos vão direto pela porta USB
+        static bool ImprimirDireto(Trabalho t, string imp)
+        {
+            DispositivoUsb d = UsbDireto.Achar(imp);
+            if (d == null) throw new Exception("a impressora \"" + imp + "\" não está mais no USB");
+            string ling = Comandos.Normalizar(Config.Atual.Linguagem);
+            if (ling == Comandos.IMAGEM) ling = Comandos.PPLB;   // desenho pelo driver não existe sem driver
+            int dpi = Config.Atual.Dpi > 0 ? Config.Atual.Dpi : 203;
+            List<Bitmap> paginas = new List<Bitmap>();
+            double L, A;
+            try
+            {
+                try { paginas = Desenhar(t, dpi, out L, out A); }
+                catch (Exception ex)
+                {
+                    if (t.Teste) throw;
+                    Separar(t, ex.Message);
+                    return true;
+                }
+                byte[] dados = Comandar(t, paginas, L, A, dpi, ling);
+                GuardarEnvio(dados, ling);
+
+                lock (Estado.Trava) { Estado.Imprimindo = true; Estado.Versao++; }
+                Monitor.Acordar.Set();
+                UsbDireto.Enviar(d.Caminho, dados, 60);
+                Log.Info("Enviada para " + imp + ": " + t.Id + " (" + Fila.Medida(t) + ", " + paginas.Count + " página(s) x " + Math.Max(1, t.Copias) + ", " + dpi + " dpi, " + ling + ", " + dados.Length + " bytes)");
+                Estado.TirarAviso("impressao");
+                return true;
+            }
+            finally
+            {
+                foreach (Bitmap b in paginas) b.Dispose();
+                lock (Estado.Trava) { Estado.Imprimindo = false; Estado.Versao++; }
+                Monitor.Acordar.Set();
+            }
+        }
+
+        // Cópia dos últimos bytes mandados (etiquetas\ultima-pplb.prn ou ultima-pplz.prn): mostra exatamente o que a impressora recebeu
+        static void GuardarEnvio(byte[] dados, string ling)
+        {
+            try { File.WriteAllBytes(Path.Combine(Pastas.Etiquetas, "ultima-" + ling.ToLowerInvariant() + ".prn"), dados); }
+            catch { }
         }
 
         // PDF que não abre não pode travar a fila: vai para a conversa do dia com "-com-erro"

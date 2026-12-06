@@ -18,6 +18,36 @@ Só pode haver um programa aberto por vez. Se você abrir de novo, a janela que 
 Se o Turtle estiver aberto neste computador, o programa avisa que a porta 21317 está em uso.
 Feche o Turtle e abra a Impressora SPX de novo.
 
+## Não precisa de driver da Elgin
+
+O programa **não usa o driver da Elgin**. Ele monta os comandos da própria impressora e manda direto pelo cabo USB,
+pelo "Suporte para impressão USB" que já vem no Windows. Não instala nada e não pede administrador.
+
+- Na janela, a impressora aparece como **USB direto: ...** (o nome que a própria impressora informa).
+- A linguagem dos comandos fica na lista ao lado do botão **Sair**:
+  - **PPLB (EPL)**: o padrão. Funciona na L42 Pro sem mexer em nada.
+  - **PPLZ (ZPL)**: use se o teste não sair em PPLB.
+  - **Imagem pelo driver**: só para um computador que tenha o driver da Elgin instalado.
+- A etiqueta de teste mostra qual linguagem foi usada (ex.: *Etiqueta de teste 70 x 40 mm · PPLB*).
+- Se no computador existir uma impressora do Windows instalada na porta USB (qualquer driver, até "Genérico / Somente texto"),
+  ela também aparece na lista. O programa manda para ela os mesmos comandos, sem o driver desenhar nada.
+
+### Se aparecer "Nenhuma impressora USB encontrada"
+
+1. Confira se a impressora está ligada e o cabo USB encaixado dos dois lados. Troque de porta USB.
+2. Abra o **Gerenciador de Dispositivos** (Windows + X). Com a impressora ligada deve aparecer
+   **Suporte para impressão USB** (em "Controladores USB" ou "Impressoras"). É por ele que o programa fala com a impressora.
+3. Se ela aparecer só em "Outros dispositivos" com um sinal amarelo, o Windows não reconheceu o aparelho como impressora.
+   Leve o `log.txt` para quem monta o programa.
+
+### Se o teste não sair
+
+1. Aperte o botão FEED da impressora: tem que avançar uma etiqueta. Se não avança, o problema é papel, ribbon ou tampa.
+2. Troque a linguagem para **PPLZ (ZPL)** e clique em **Imprimir teste** de novo.
+3. Se sair uma etiqueta em branco ou várias etiquetas avançando: troque a linguagem, ou ajuste `EspacoMm` (veja o fim deste manual).
+4. Leve para quem monta o programa: `log.txt` e os arquivos `etiquetas\ultima-pplb.prn` / `ultima-pplz.prn`
+   (são exatamente os bytes que foram para a impressora).
+
 ## O que as cores querem dizer
 
 A cor aparece na janela e no círculo perto do relógio. Uma diferença: com **Desconectada** e nenhuma etiqueta esperando, o texto da janela fica vermelho, mas o círculo perto do relógio fica cinza.
@@ -144,7 +174,7 @@ Se não conseguir arrumar, apague o `respostas.json` da pasta de registros e fec
 4. Apague a pasta do programa que você copiou.
 
 Se você usou **Ativar HTTPS**, rode antes `iniciar.ps1 --https-remover` (veja acima) para tirar o certificado do Windows.
-Nada mais foi mexido no computador. Nada foi instalado e a Elgin não foi alterada.
+Nada mais foi mexido no computador. Nada foi instalado. Na Elgin, só o tamanho da etiqueta (largura, altura e espaço, que vão junto com cada etiqueta em PPLB) pode ficar guardado nela.
 
 ## Ajustes finos no config.json
 
@@ -153,7 +183,10 @@ Ficam na pasta de registros. Salve o arquivo e use **Sair** e abra de novo para 
 | Ajuste | Para que serve |
 |---|---|
 | `Rotacao` | Se a etiqueta sair girada: `0`, `90`, `180` ou `270`. |
-| `Limiar` | Deixa tudo preto e branco para o código de barras sair nítido (padrão `160`). Saiu fraco: aumente (ex.: `190`). Saiu borrado ou grosso: diminua (ex.: `130`). `0` desliga. |
+| `Linguagem` | `PPLB` (padrão), `PPLZ` ou `IMAGEM` (só com driver da Elgin). O mesmo que a lista da janela. |
+| `EspacoMm` | Espaço entre uma etiqueta e outra no rolo, em mm (padrão `3`). Saem etiquetas a mais ou a imagem "anda": ajuste. `-1` usa o que está guardado na impressora. Vale para PPLB. |
+| `LerEstadoUsb` | `true` (padrão): mostra **Sem papel** quando a impressora avisa pelo cabo. Se aparecer "Sem papel" com papel no lugar, ponha `false`. |
+| `Limiar` | Deixa tudo preto e branco para o código de barras sair nítido (padrão `160`). Saiu fraco: aumente (ex.: `190`). Saiu borrado ou grosso: diminua (ex.: `130`). Sem driver é sempre preto e branco (`0` vira `160`). |
 | `DeslocarXmm`, `DeslocarYmm` | Empurra a etiqueta para a direita/baixo (valores negativos: esquerda/cima), em milímetros. |
-| `Dpi` | `0` pergunta ao driver. A Elgin L42 Pro é 203. |
+| `Dpi` | `0` = 203, o da Elgin L42 Pro (no modo `IMAGEM`, pergunta ao driver). |
 | `Impressora` | A impressora escolhida (o programa preenche sozinho). |

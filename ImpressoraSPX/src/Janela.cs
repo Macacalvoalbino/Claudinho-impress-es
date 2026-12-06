@@ -20,7 +20,7 @@ namespace ImpressoraSpx
         static readonly Color Amarelo = Color.FromArgb(255, 236, 153);
 
         Label lblEstado, lblModelo, lblSpx, lblHoje, lblFila, lblAviso, lblEscolha;
-        ComboBox cmbImpressora;
+        ComboBox cmbImpressora, cmbLinguagem;
         Panel pnlAviso;
         Button btnHttps, btnTeste, btnReimprimir, btnPasta, btnDescartar, btnSair;
         CheckBox chkInicio;
@@ -122,6 +122,21 @@ namespace ImpressoraSpx
             btnPasta.Click += delegate { try { Process.Start("explorer.exe", "\"" + Pastas.Dados + "\""); } catch { } };
             btnDescartar = Botao("Descartar fila", 16, 508, 170);
             btnDescartar.Click += delegate { Descartar(); };
+            // Linguagem dos comandos. A L42 Pro reconhece sozinha; se o teste não sair, troque aqui.
+            cmbLinguagem = new ComboBox();
+            cmbLinguagem.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbLinguagem.SetBounds(195, 512, 170, 26);
+            cmbLinguagem.Items.AddRange(new object[] { "Linguagem: PPLB (EPL)", "Linguagem: PPLZ (ZPL)", "Imagem pelo driver" });
+            string ling = Comandos.Normalizar(Config.Atual.Linguagem);
+            cmbLinguagem.SelectedIndex = ling == Comandos.PPLZ ? 1 : ling == Comandos.IMAGEM ? 2 : 0;
+            cmbLinguagem.SelectedIndexChanged += delegate
+            {
+                string nova = cmbLinguagem.SelectedIndex == 1 ? Comandos.PPLZ : cmbLinguagem.SelectedIndex == 2 ? Comandos.IMAGEM : Comandos.PPLB;
+                if (nova == Comandos.Normalizar(Config.Atual.Linguagem)) return;
+                Config.TrocarLinguagem(nova);
+                Log.Info("Linguagem escolhida: " + nova);
+                Monitor.Acordar.Set();
+            };
             btnSair = Botao("Sair", 374, 508, 170);
             btnSair.Click += delegate { Sair(); };
 
@@ -139,7 +154,7 @@ namespace ImpressoraSpx
             };
 
             Controls.AddRange(new Control[] { lblEstado, lblModelo, lblEscolha, cmbImpressora, lblSpx, lblHoje, pnlAviso, lblFila, lvFila, picUltima,
-                                              btnTeste, btnReimprimir, btnPasta, btnDescartar, btnSair, chkInicio });
+                                              btnTeste, btnReimprimir, btnPasta, btnDescartar, cmbLinguagem, btnSair, chkInicio });
 
             icone = new NotifyIcon();
             icone.Text = "Impressora SPX";
